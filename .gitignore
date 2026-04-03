@@ -1,0 +1,30 @@
+# Data
+dataset*/
+dataset_final/
+dataset_v*/
+scene_export/
+sionna_scene*/
+
+# CARLA
+CARLA_*/
+blender/
+
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+*.pyo
+
+# Checkpoints
+checkpoints/
+results/
+
+# Temp
+*.log
+.env
+*.tar.gz
+*.tar.xz
+
+# Web data
+web/data/
+web/static/images/

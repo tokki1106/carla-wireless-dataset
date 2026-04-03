@@ -1,0 +1,501 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CARLA Channel Ray-Tracing Visualization</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body { font-family: 'Segoe UI', system-ui, sans-serif; background: #0a0e17; color: #e0e0e0; }
+
+        .header { background: linear-gradient(135deg, #1a1f2e 0%, #0d1117 100%);
+                   padding: 16px 24px; border-bottom: 1px solid #2d333b; display: flex; align-items: center; gap: 16px; }
+        .header h1 { font-size: 18px; font-weight: 600; color: #58a6ff; }
+        .header .badge { background: #238636; color: #fff; padding: 2px 8px; border-radius: 10px; font-size: 11px; }
+
+        .main { display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: auto auto;
+                gap: 12px; padding: 12px; max-width: 1600px; margin: 0 auto; }
+
+        .panel { background: #161b22; border: 1px solid #2d333b; border-radius: 8px; overflow: hidden; }
+        .panel-header { padding: 10px 14px; background: #1c2128; border-bottom: 1px solid #2d333b;
+                        font-size: 13px; font-weight: 600; color: #8b949e; text-transform: uppercase; letter-spacing: 0.5px; }
+        .panel-body { padding: 8px; }
+
+        /* Timeline */
+        .timeline { grid-column: 1 / -1; padding: 12px 24px; background: #161b22;
+                     border: 1px solid #2d333b; border-radius: 8px; }
+        .timeline input[type=range] { width: 100%; accent-color: #58a6ff; cursor: pointer; }
+        .timeline-info { display: flex; justify-content: space-between; font-size: 12px; color: #8b949e; margin-top: 4px; }
+        .timeline-info .time-val { color: #58a6ff; font-weight: 600; font-size: 14px; }
+        .controls { display: flex; gap: 8px; margin-top: 8px; }
+        .controls button { background: #21262d; border: 1px solid #363b42; color: #c9d1d9;
+                           padding: 4px 12px; border-radius: 4px; cursor: pointer; font-size: 12px; }
+        .controls button:hover { background: #30363d; border-color: #58a6ff; }
+        .controls button.active { background: #1f6feb; border-color: #58a6ff; }
+
+        /* Scene canvas */
+        #scene-canvas { width: 100%; height: 340px; background: #0d1117; border-radius: 4px; display: block; }
+
+        /* Image */
+        #bs-image { width: 100%; height: auto; border-radius: 4px; display: block; background: #000; }
+
+        /* Beam pattern canvas */
+        #beam-canvas { width: 100%; height: 200px; background: #0d1117; border-radius: 4px; display: block; }
+
+        /* Angle-delay canvas */
+        #ad-canvas { width: 100%; height: 200px; background: #0d1117; border-radius: 4px; display: block; }
+
+        /* Info bar */
+        .info-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; padding: 8px; }
+        .info-item { text-align: center; }
+        .info-item .label { font-size: 10px; color: #8b949e; text-transform: uppercase; }
+        .info-item .value { font-size: 16px; font-weight: 600; color: #58a6ff; }
+
+        /* Loading */
+        .loading { display: flex; align-items: center; justify-content: center;
+                    height: 200px; color: #8b949e; font-size: 14px; }
+    </style>
+</head>
+<body>
+    <div class="header">
+        <h1>CARLA Channel Ray-Tracing Visualization</h1>
+        <span class="badge">28 GHz mmWave</span>
+        <span class="badge">16-ULA</span>
+        <span class="badge">64 subcarriers</span>
+        <span class="badge">2ms interval</span>
+    </div>
+
+    <div class="main">
+        <!-- Timeline -->
+        <div class="timeline">
+            <input type="range" id="time-slider" min="0" max="{{ n_frames - 1 }}" value="40" step="1">
+            <div class="timeline-info">
+                <span>t = <span class="time-val" id="time-display">0</span> ms</span>
+                <span>Step <span id="step-display">0</span></span>
+                <span>Frame <span id="frame-display">0</span> / {{ n_frames }}</span>
+            </div>
+            <div class="controls">
+                <button id="btn-prev" title="Previous">&laquo; Prev</button>
+                <button id="btn-play" title="Play/Pause">&#9654; Play</button>
+                <button id="btn-next" title="Next">Next &raquo;</button>
+                <button id="btn-speed-1">1x</button>
+                <button id="btn-speed-3" class="active">3x</button>
+                <button id="btn-speed-10">10x</button>
+            </div>
+        </div>
+
+        <!-- Top-down scene -->
+        <div class="panel">
+            <div class="panel-header">Top-Down Scene &mdash; BS &amp; UE Ray Geometry</div>
+            <div class="panel-body">
+                <canvas id="scene-canvas"></canvas>
+            </div>
+        </div>
+
+        <!-- BS Camera -->
+        <div class="panel">
+            <div class="panel-header">BS Camera View</div>
+            <div class="panel-body">
+                <img id="bs-image" alt="BS camera">
+                <div class="info-grid" id="info-bar">
+                    <div class="info-item"><div class="label">Distance</div><div class="value" id="val-dist">-</div></div>
+                    <div class="info-item"><div class="label">Speed</div><div class="value" id="val-speed">-</div></div>
+                    <div class="info-item"><div class="label">AoD (LOS)</div><div class="value" id="val-aod">-</div></div>
+                    <div class="info-item"><div class="label">Paths</div><div class="value" id="val-paths">-</div></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Beam Pattern -->
+        <div class="panel">
+            <div class="panel-header">Beam Pattern (Antenna Domain FFT)</div>
+            <div class="panel-body">
+                <canvas id="beam-canvas"></canvas>
+            </div>
+        </div>
+
+        <!-- Angle-Delay -->
+        <div class="panel">
+            <div class="panel-header">Angle-Delay Profile (Ray-Tracing)</div>
+            <div class="panel-body">
+                <canvas id="ad-canvas"></canvas>
+            </div>
+        </div>
+    </div>
+
+    <script nonce="{{ csp_nonce }}">
+    (function() {
+        "use strict";
+
+        // === State ===
+        var meta = null;
+        var currentFrame = null;
+        var playing = false;
+        var playInterval = null;
+        var playSpeed = 3;
+        var frameCache = {};
+
+        var slider = document.getElementById('time-slider');
+        var timeDisp = document.getElementById('time-display');
+        var stepDisp = document.getElementById('step-display');
+        var frameDisp = document.getElementById('frame-display');
+
+        // === Fetch helpers ===
+        function fetchJSON(url, cb) {
+            var xhr = new XMLHttpRequest();
+            xhr.open('GET', url);
+            xhr.onload = function() {
+                if (xhr.status === 200) cb(JSON.parse(xhr.responseText));
+            };
+            xhr.send();
+        }
+
+        // === Init ===
+        fetchJSON('/channel/api/metadata', function(data) {
+            meta = data;
+            loadFrame(40);
+        });
+
+        function loadFrame(idx) {
+            if (frameCache[idx]) {
+                currentFrame = frameCache[idx];
+                render();
+                return;
+            }
+            fetchJSON('/channel/api/frame/' + idx, function(data) {
+                frameCache[idx] = data;
+                currentFrame = data;
+                render();
+            });
+        }
+
+        // === Slider ===
+        slider.addEventListener('input', function() {
+            var idx = parseInt(this.value);
+            loadFrame(idx);
+        });
+
+        // === Controls ===
+        document.getElementById('btn-prev').addEventListener('click', function() {
+            slider.value = Math.max(0, parseInt(slider.value) - 1);
+            loadFrame(parseInt(slider.value));
+        });
+        document.getElementById('btn-next').addEventListener('click', function() {
+            slider.value = Math.min(parseInt(slider.max), parseInt(slider.value) + 1);
+            loadFrame(parseInt(slider.value));
+        });
+        document.getElementById('btn-play').addEventListener('click', function() {
+            playing = !playing;
+            this.textContent = playing ? '\u23F8 Pause' : '\u25B6 Play';
+            if (playing) startPlay(); else stopPlay();
+        });
+        document.getElementById('btn-speed-1').addEventListener('click', function() { setSpeed(1); });
+        document.getElementById('btn-speed-3').addEventListener('click', function() { setSpeed(3); });
+        document.getElementById('btn-speed-10').addEventListener('click', function() { setSpeed(10); });
+
+        function setSpeed(s) {
+            playSpeed = s;
+            document.querySelectorAll('.controls button').forEach(function(b) { b.classList.remove('active'); });
+            document.getElementById('btn-speed-' + s).classList.add('active');
+            if (playing) { stopPlay(); startPlay(); }
+        }
+        function startPlay() {
+            playInterval = setInterval(function() {
+                var v = parseInt(slider.value) + 1;
+                if (v > parseInt(slider.max)) { v = 0; }
+                slider.value = v;
+                loadFrame(v);
+            }, 100 / playSpeed);
+        }
+        function stopPlay() { clearInterval(playInterval); }
+
+        // === Render ===
+        function render() {
+            if (!currentFrame || !meta) return;
+            var f = currentFrame;
+
+            timeDisp.textContent = f.time_ms.toFixed(0);
+            stepDisp.textContent = f.step;
+            frameDisp.textContent = f.index;
+
+            // Info
+            var pos = f.position;
+            var bs = meta.bs_position;
+            var dx = pos[0]-bs[0], dy = pos[1]-bs[1], dz = pos[2]-bs[2];
+            var dist = Math.sqrt(dx*dx + dy*dy + dz*dz);
+            var speed = Math.sqrt(f.velocity[0]**2 + f.velocity[1]**2 + f.velocity[2]**2);
+
+            document.getElementById('val-dist').textContent = dist.toFixed(1) + 'm';
+            document.getElementById('val-speed').textContent = speed.toFixed(1) + 'm/s';
+            document.getElementById('val-aod').textContent = f.ray_data.los_aod.toFixed(1) + '\u00B0';
+            document.getElementById('val-paths').textContent = f.ray_data.nlos_angles.length;
+
+            // Image
+            document.getElementById('bs-image').src = f.image_url;
+
+            drawScene(f);
+            drawBeamPattern(f);
+            drawAngleDelay(f);
+        }
+
+        // === Scene canvas (top-down) ===
+        function drawScene(f) {
+            var canvas = document.getElementById('scene-canvas');
+            var ctx = canvas.getContext('2d');
+            var W = canvas.parentElement.clientWidth - 16;
+            var H_px = 340;
+            canvas.width = W; canvas.height = H_px;
+
+            var bs = meta.bs_position;
+            var ue = f.position;
+
+            // World coords to pixel (centered on BS)
+            var scale = 3.0;
+            var cx = W / 2, cy = H_px * 0.35;
+            function toPixel(wx, wy) {
+                return [cx + (wx - bs[0]) * scale, cy + (wy - bs[1]) * scale];
+            }
+
+            // Background
+            ctx.fillStyle = '#0d1117';
+            ctx.fillRect(0, 0, W, H_px);
+
+            // Road (Y ~ 18-28 area)
+            var roadTop = toPixel(0, 16)[1];
+            var roadBot = toPixel(0, 28)[1];
+            ctx.fillStyle = '#1a1d23';
+            ctx.fillRect(0, roadTop, W, roadBot - roadTop);
+            // Lane markings
+            ctx.setLineDash([10, 8]);
+            ctx.strokeStyle = '#3d4250';
+            ctx.lineWidth = 1;
+            var laneY = toPixel(0, 22)[1];
+            ctx.beginPath(); ctx.moveTo(0, laneY); ctx.lineTo(W, laneY); ctx.stroke();
+            ctx.setLineDash([]);
+
+            // Sidewalk
+            ctx.fillStyle = '#15181e';
+            ctx.fillRect(0, roadBot, W, 8);
+            ctx.fillRect(0, roadTop - 8, W, 8);
+
+            // Grid
+            ctx.strokeStyle = '#1a1f2e';
+            ctx.lineWidth = 0.5;
+            for (var gx = -100; gx <= 100; gx += 20) {
+                var px = toPixel(gx, 0);
+                ctx.beginPath(); ctx.moveTo(px[0], 0); ctx.lineTo(px[0], H_px); ctx.stroke();
+            }
+            for (var gy = -20; gy <= 80; gy += 20) {
+                var py = toPixel(0, gy);
+                ctx.beginPath(); ctx.moveTo(0, py[1]); ctx.lineTo(W, py[1]); ctx.stroke();
+            }
+
+            // Ray paths (NLOS)
+            var nlos = f.ray_data.nlos_angles;
+            var nlosPwr = f.ray_data.nlos_powers;
+            var maxPwr = Math.max.apply(null, nlosPwr);
+            var bsPx = toPixel(bs[0], bs[1]);
+
+            for (var i = 0; i < nlos.length; i++) {
+                var ang = nlos[i] * Math.PI / 180;
+                var alpha = 0.15 + 0.6 * ((nlosPwr[i] - (maxPwr-30)) / 30);
+                alpha = Math.max(0.1, Math.min(0.8, alpha));
+                var rayLen = 60 * scale;
+                var rx = bsPx[0] + rayLen * Math.sin(ang);
+                var ry = bsPx[1] + rayLen * Math.cos(ang);
+
+                ctx.beginPath();
+                ctx.moveTo(bsPx[0], bsPx[1]);
+                ctx.lineTo(rx, ry);
+                ctx.strokeStyle = 'rgba(255, 165, 0, ' + alpha + ')';
+                ctx.lineWidth = 1.5;
+                ctx.stroke();
+            }
+
+            // LOS ray
+            var uePx = toPixel(ue[0], ue[1]);
+            ctx.beginPath();
+            ctx.moveTo(bsPx[0], bsPx[1]);
+            ctx.lineTo(uePx[0], uePx[1]);
+            ctx.strokeStyle = 'rgba(255, 50, 50, 0.7)';
+            ctx.lineWidth = 2;
+            ctx.setLineDash([6, 4]);
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            // BS marker
+            ctx.beginPath();
+            ctx.moveTo(bsPx[0], bsPx[1] - 10);
+            ctx.lineTo(bsPx[0] - 7, bsPx[1] + 5);
+            ctx.lineTo(bsPx[0] + 7, bsPx[1] + 5);
+            ctx.closePath();
+            ctx.fillStyle = '#ff4444';
+            ctx.fill();
+            ctx.fillStyle = '#ff6666';
+            ctx.font = '11px sans-serif';
+            ctx.fillText('BS', bsPx[0] + 10, bsPx[1] - 4);
+
+            // UE marker
+            ctx.fillStyle = '#4488ff';
+            ctx.fillRect(uePx[0] - 6, uePx[1] - 4, 12, 8);
+            ctx.strokeStyle = '#88bbff';
+            ctx.lineWidth = 1;
+            ctx.strokeRect(uePx[0] - 6, uePx[1] - 4, 12, 8);
+            ctx.fillStyle = '#88bbff';
+            ctx.fillText('UE', uePx[0] + 10, uePx[1] + 4);
+
+            // Velocity arrow
+            var vx = f.velocity[0], vy = f.velocity[1];
+            var vmag = Math.sqrt(vx*vx + vy*vy);
+            if (vmag > 0.5) {
+                var arrowLen = vmag * scale * 1.5;
+                var ax = uePx[0] + (vx / vmag) * arrowLen;
+                var ay = uePx[1] + (vy / vmag) * arrowLen;
+                ctx.beginPath();
+                ctx.moveTo(uePx[0], uePx[1]);
+                ctx.lineTo(ax, ay);
+                ctx.strokeStyle = '#44cc44';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+                // Arrowhead
+                var headLen = 6;
+                var angle = Math.atan2(ay - uePx[1], ax - uePx[0]);
+                ctx.beginPath();
+                ctx.moveTo(ax, ay);
+                ctx.lineTo(ax - headLen * Math.cos(angle - 0.4), ay - headLen * Math.sin(angle - 0.4));
+                ctx.moveTo(ax, ay);
+                ctx.lineTo(ax - headLen * Math.cos(angle + 0.4), ay - headLen * Math.sin(angle + 0.4));
+                ctx.stroke();
+            }
+
+            // Scale bar
+            var sb = 20 * scale;
+            ctx.fillStyle = '#8b949e';
+            ctx.fillRect(W - 30 - sb, H_px - 24, sb, 2);
+            ctx.font = '10px sans-serif';
+            ctx.fillText('20m', W - 30 - sb/2 - 8, H_px - 10);
+
+            // Legend
+            ctx.font = '10px sans-serif';
+            ctx.fillStyle = '#ff4444'; ctx.fillText('\u25B2 BS (base station)', 10, H_px - 36);
+            ctx.fillStyle = '#4488ff'; ctx.fillText('\u25A0 UE (vehicle)', 10, H_px - 22);
+            ctx.fillStyle = '#ff8800'; ctx.fillText('\u2014 Ray paths', 10, H_px - 8);
+        }
+
+        // === Beam pattern ===
+        function drawBeamPattern(f) {
+            var canvas = document.getElementById('beam-canvas');
+            var ctx = canvas.getContext('2d');
+            var W = canvas.parentElement.clientWidth - 16;
+            var H_px = 200;
+            canvas.width = W; canvas.height = H_px;
+
+            var bp = f.beam_pattern;
+            var angles = meta.beam_angles;
+            var pad = {l: 50, r: 20, t: 10, b: 30};
+            var pw = W - pad.l - pad.r;
+            var ph = H_px - pad.t - pad.b;
+
+            ctx.fillStyle = '#0d1117';
+            ctx.fillRect(0, 0, W, H_px);
+
+            var minDb = -100, maxDb = Math.max.apply(null, bp);
+
+            // Fill
+            ctx.beginPath();
+            ctx.moveTo(pad.l, pad.t + ph);
+            for (var i = 0; i < bp.length; i++) {
+                var x = pad.l + (i / (bp.length - 1)) * pw;
+                var y = pad.t + ph - ((bp[i] - minDb) / (maxDb - minDb)) * ph;
+                ctx.lineTo(x, y);
+            }
+            ctx.lineTo(pad.l + pw, pad.t + ph);
+            ctx.closePath();
+            ctx.fillStyle = 'rgba(88, 166, 255, 0.12)';
+            ctx.fill();
+
+            // Line
+            ctx.beginPath();
+            for (var i = 0; i < bp.length; i++) {
+                var x = pad.l + (i / (bp.length - 1)) * pw;
+                var y = pad.t + ph - ((bp[i] - minDb) / (maxDb - minDb)) * ph;
+                if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+            }
+            ctx.strokeStyle = '#58a6ff';
+            ctx.lineWidth = 2;
+            ctx.stroke();
+
+            // Peak marker
+            var peakIdx = bp.indexOf(maxDb);
+            var peakAngle = angles[peakIdx];
+            var peakX = pad.l + (peakIdx / (bp.length - 1)) * pw;
+            ctx.beginPath();
+            ctx.arc(peakX, pad.t + 4, 4, 0, Math.PI * 2);
+            ctx.fillStyle = '#ff4444';
+            ctx.fill();
+            ctx.fillStyle = '#ff6666';
+            ctx.font = '10px sans-serif';
+            ctx.fillText(peakAngle.toFixed(1) + '\u00B0', peakX + 6, pad.t + 8);
+
+            // Axes
+            ctx.strokeStyle = '#2d333b';
+            ctx.lineWidth = 1;
+            ctx.beginPath(); ctx.moveTo(pad.l, pad.t); ctx.lineTo(pad.l, pad.t + ph); ctx.lineTo(pad.l + pw, pad.t + ph); ctx.stroke();
+
+            ctx.fillStyle = '#8b949e';
+            ctx.font = '10px sans-serif';
+            ctx.fillText('-90\u00B0', pad.l - 5, pad.t + ph + 14);
+            ctx.fillText('0\u00B0', pad.l + pw/2 - 5, pad.t + ph + 14);
+            ctx.fillText('90\u00B0', pad.l + pw - 10, pad.t + ph + 14);
+            ctx.save(); ctx.translate(12, pad.t + ph/2); ctx.rotate(-Math.PI/2);
+            ctx.fillText('Power (dB)', 0, 0); ctx.restore();
+        }
+
+        // === Angle-Delay heatmap ===
+        function drawAngleDelay(f) {
+            var canvas = document.getElementById('ad-canvas');
+            var ctx = canvas.getContext('2d');
+            var W = canvas.parentElement.clientWidth - 16;
+            var H_px = 200;
+            canvas.width = W; canvas.height = H_px;
+
+            var ad = f.angle_delay;
+            var n = ad.length;
+            var pad = {l: 50, r: 20, t: 10, b: 30};
+            var pw = W - pad.l - pad.r;
+            var ph = H_px - pad.t - pad.b;
+
+            ctx.fillStyle = '#0d1117';
+            ctx.fillRect(0, 0, W, H_px);
+
+            // Draw heatmap
+            var cellW = pw / n;
+            var cellH = ph / n;
+            for (var row = 0; row < n; row++) {
+                for (var col = 0; col < n; col++) {
+                    var val = ad[row][col];
+                    // Hot colormap
+                    var r = Math.min(255, Math.floor(val * 3 * 255));
+                    var g = Math.min(255, Math.max(0, Math.floor((val * 3 - 1) * 255)));
+                    var b = Math.min(255, Math.max(0, Math.floor((val * 3 - 2) * 255)));
+                    ctx.fillStyle = 'rgb(' + r + ',' + g + ',' + b + ')';
+                    ctx.fillRect(pad.l + col * cellW, pad.t + ph - (row + 1) * cellH, cellW + 1, cellH + 1);
+                }
+            }
+
+            // Axes
+            ctx.fillStyle = '#8b949e';
+            ctx.font = '10px sans-serif';
+            ctx.fillText('0 ns', pad.l, pad.t + ph + 14);
+            ctx.fillText('640 ns', pad.l + pw - 30, pad.t + ph + 14);
+            ctx.fillText('-90\u00B0', pad.l - 30, pad.t + ph);
+            ctx.fillText('90\u00B0', pad.l - 25, pad.t + 10);
+            ctx.save(); ctx.translate(12, pad.t + ph/2); ctx.rotate(-Math.PI/2);
+            ctx.fillText('AoD (deg)', 0, 0); ctx.restore();
+            ctx.fillText('Delay', pad.l + pw/2 - 10, pad.t + ph + 14);
+        }
+
+    })();
+    </script>
+</body>
+</html>

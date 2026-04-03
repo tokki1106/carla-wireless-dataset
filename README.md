@@ -2,6 +2,20 @@
 
 A complete data generation pipeline for multimodal wireless channel prediction research, combining **CARLA** simulator, **Blender** 3D modeling, and **NVIDIA Sionna** ray-tracing.
 
+## Example Outputs
+
+### Pipeline: CARLA Scene + Sionna Ray-Traced Channel
+![Pipeline Output](assets/pipeline_output.png)
+*Top-left: BS camera view from CARLA. Top-right: Ray-traced OFDM channel magnitude. Bottom-left: Beam pattern with peak AoD. Bottom-right: Angle-delay profile showing multipath structure.*
+
+### Pipeline Steps: CARLA -> Blender -> Sionna
+![Pipeline Steps](assets/pipeline_steps.png)
+*Step 1: CARLA captures the urban scene. Step 2: Blender assigns ITU radio materials (concrete, brick, metal, marble) at 28GHz. Step 3: Sionna computes ray-traced CIR with material-aware reflections.*
+
+### 8 Scenario Camera Views
+![Scenarios](assets/scenarios_overview.png)
+*Diverse BS placements across CARLA Town10HD: straight roads, junctions, coastal areas, elevated rooftop.*
+
 ## Overview
 
 This pipeline generates high-fidelity wireless channel datasets with synchronized multi-modal data:
